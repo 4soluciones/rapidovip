@@ -9,7 +9,7 @@ from apps.users.models import Subsidiary, UserSubsidiary
 
 from django.template import loader
 
-from django.http import JsonResponse
+from django.http import HttpResponseForbidden, JsonResponse
 
 from http import HTTPStatus
 
@@ -28,6 +28,7 @@ from .cash_utils import (
 )
 
 import decimal
+from decimal import Decimal
 
 from django.views.generic import TemplateView
 
@@ -38,7 +39,7 @@ from django.db import DatabaseError
 import json
 
 from django.core import serializers
-from django.db.models import Sum
+from django.db.models import Count, Q, Sum
 
 from ..comercial.models import Programming
 
@@ -900,3 +901,220 @@ def delete_cash_flow(request):
         'message': 'Movimiento eliminado con éxito.',
         'grid': cash_grid,
     }, status=HTTPStatus.OK)
+
+
+CASH_REPORT_MAX_DAYS = 366
+CASH_REPORT_MAX_ROWS = 8000
+CASH_REPORT_EXCLUDED_TYPES = ('A', 'C')
+CASH_REPORT_INFLOW_TYPES = ('E', 'D')
+CASH_REPORT_OUTFLOW_TYPES = ('S', 'R')
+
+
+def _money(value):
+    if value is None:
+        return Decimal('0.00')
+    return Decimal(value)
+
+
+def _movement_user_label(user):
+    if not user:
+        return '—'
+    workers = list(user.worker_set.all())
+    if workers:
+        employee = getattr(workers[-1], 'employee', None)
+        full_name = getattr(employee, 'full_name', None)
+        if full_name:
+            return full_name.strip().upper()
+    full_name = (user.get_full_name() or '').strip()
+    return (full_name or user.username).upper()
+
+
+def _movement_reference(flow):
+    order = flow.order
+    if not order:
+        return '—'
+    if getattr(order, 'type_order', None) == 'P':
+        client = getattr(order, 'client', None)
+        names = getattr(client, 'names', None)
+        return names or '—'
+    serial = (order.serial or '').strip()
+    number = str(order.correlative_sale or 0).zfill(6)
+    if serial:
+        return f'{serial}-{number}'
+    return number
+
+
+def _cash_report_forbidden(request):
+    message = 'Solo los administradores pueden consultar el reporte de movimientos de caja.'
+    if request.method == 'POST':
+        response = JsonResponse({'error': message})
+        response.status_code = HTTPStatus.FORBIDDEN
+        return response
+    return HttpResponseForbidden(message)
+
+
+def _cash_report_filters(request):
+    subsidiaries = Subsidiary.objects.filter(is_enabled=True).order_by('name')
+    cash_set = Cash.objects.filter(
+        is_bank=False,
+        subsidiary__is_enabled=True,
+    ).select_related('subsidiary').order_by('subsidiary__name', 'name')
+    current = get_subsidiary_by_user(request.user)
+    today = datetime.now().date()
+    return {
+        'subsidiaries': subsidiaries,
+        'cash_set': cash_set,
+        'selected_subsidiary': current.id if current else '',
+        'date_start': today.replace(day=1).strftime('%Y-%m-%d'),
+        'date_end': today.strftime('%Y-%m-%d'),
+        'movement_types': [
+            choice for choice in CashFlow.TYPE_CHOICES
+            if choice[0] not in CASH_REPORT_EXCLUDED_TYPES
+        ],
+        'payment_methods': CashFlow.PAYMENT_METHOD_CHOICES,
+    }
+
+
+def _render_cash_movements_report(request, flows, totals, period):
+    for flow in flows:
+        flow.user_label = _movement_user_label(flow.user)
+        flow.reference_label = _movement_reference(flow)
+        if flow.type in CASH_REPORT_OUTFLOW_TYPES:
+            flow.flow_direction = 'out'
+        elif flow.type in CASH_REPORT_INFLOW_TYPES:
+            flow.flow_direction = 'in'
+        else:
+            flow.flow_direction = 'other'
+    tpl = loader.get_template('accounting/cash_movements_report_grid.html')
+    entries = _money(totals.get('entries'))
+    exits = _money(totals.get('exits'))
+    return tpl.render({
+        'cash_flow_set': flows,
+        'movement_count': totals.get('movement_count') or 0,
+        'entry_count': totals.get('entry_count') or 0,
+        'exit_count': totals.get('exit_count') or 0,
+        'entries_total': entries,
+        'exits_total': exits,
+        'net_total': entries - exits,
+        'net_abs': abs(entries - exits),
+        'period_label': period['label'],
+        'scope_label': period['scope'],
+        'excel_filename': period['filename'],
+        'generated_at': datetime.now().strftime('%d/%m/%Y %H:%M'),
+        'generated_by': request.user.get_full_name() or request.user.username,
+    }, request)
+
+
+def cash_movements_report(request):
+    if not user_is_administrator(request.user):
+        return _cash_report_forbidden(request)
+
+    if request.method == 'GET':
+        return render(request, 'accounting/cash_movements_report.html', _cash_report_filters(request))
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Método no permitido.'}, status=HTTPStatus.METHOD_NOT_ALLOWED)
+
+    start_raw = (request.POST.get('start-date') or '').strip()
+    end_raw = (request.POST.get('end-date') or '').strip()
+    try:
+        start_date = parse_date(start_raw)
+        end_date = parse_date(end_raw)
+    except (TypeError, ValueError):
+        return _error_response('Seleccione un rango de fechas válido.')
+
+    if start_date > end_date:
+        return _error_response('La fecha inicial no puede ser posterior a la fecha final.')
+    if (end_date - start_date).days > CASH_REPORT_MAX_DAYS:
+        return _error_response('El rango no puede superar 366 días.')
+
+    subsidiary_raw = (request.POST.get('subsidiary') or '').strip()
+    cash_raw = (request.POST.get('cash') or '').strip()
+    movement_type = (request.POST.get('movement_type') or '').strip()
+    payment_method = (request.POST.get('payment_method') or '').strip()
+
+    allowed_types = {code for code, _label in CashFlow.TYPE_CHOICES}
+    allowed_payments = {code for code, _label in CashFlow.PAYMENT_METHOD_CHOICES}
+    if movement_type in CASH_REPORT_EXCLUDED_TYPES:
+        return _error_response('Este reporte solo incluye movimientos. No muestra aperturas ni cierres.')
+    if movement_type and movement_type not in allowed_types:
+        return _error_response('El tipo de movimiento no es válido.')
+    if payment_method and payment_method not in allowed_payments:
+        return _error_response('El tipo de pago no es válido.')
+
+    scope_parts = []
+    qs = CashFlow.objects.filter(
+        transaction_date__range=(start_date, end_date),
+        cash__is_bank=False,
+        cash__subsidiary__is_enabled=True,
+    ).exclude(type__in=CASH_REPORT_EXCLUDED_TYPES)
+
+    if subsidiary_raw:
+        try:
+            subsidiary_id = int(subsidiary_raw)
+        except (TypeError, ValueError):
+            return _error_response('La sede seleccionada no es válida.')
+        subsidiary = Subsidiary.objects.filter(id=subsidiary_id, is_enabled=True).first()
+        if not subsidiary:
+            return _error_response('La sede seleccionada no está disponible.')
+        qs = qs.filter(cash__subsidiary_id=subsidiary.id)
+        scope_parts.append(subsidiary.name)
+    else:
+        scope_parts.append('Todas las sedes')
+
+    if cash_raw:
+        try:
+            cash_id = int(cash_raw)
+        except (TypeError, ValueError):
+            return _error_response('La caja seleccionada no es válida.')
+        cash_obj = Cash.objects.filter(
+            id=cash_id, is_bank=False, subsidiary__is_enabled=True,
+        ).select_related('subsidiary').first()
+        if not cash_obj:
+            return _error_response('La caja seleccionada no está disponible.')
+        if subsidiary_raw and cash_obj.subsidiary_id != int(subsidiary_raw):
+            return _error_response('La caja no pertenece a la sede seleccionada.')
+        qs = qs.filter(cash_id=cash_obj.id)
+        scope_parts.append(cash_obj.name)
+    else:
+        scope_parts.append('Todas las cajas')
+
+    if movement_type:
+        qs = qs.filter(type=movement_type)
+        scope_parts.append(dict(CashFlow.TYPE_CHOICES).get(movement_type, movement_type))
+    if payment_method:
+        qs = qs.filter(payment_method=payment_method)
+        scope_parts.append(dict(CashFlow.PAYMENT_METHOD_CHOICES).get(payment_method, payment_method))
+
+    totals = qs.aggregate(
+        entries=Sum('total', filter=Q(type__in=CASH_REPORT_INFLOW_TYPES)),
+        exits=Sum('total', filter=Q(type__in=CASH_REPORT_OUTFLOW_TYPES)),
+        entry_count=Count('id', filter=Q(type__in=CASH_REPORT_INFLOW_TYPES)),
+        exit_count=Count('id', filter=Q(type__in=CASH_REPORT_OUTFLOW_TYPES)),
+        movement_count=Count('id'),
+    )
+    movement_count = totals.get('movement_count') or 0
+    period = {
+        'label': f'{start_date.strftime("%d/%m/%Y")} — {end_date.strftime("%d/%m/%Y")}',
+        'scope': ' · '.join(scope_parts),
+        'filename': f'movimientos_caja_{start_date.strftime("%Y%m%d")}_{end_date.strftime("%Y%m%d")}',
+    }
+
+    if movement_count > CASH_REPORT_MAX_ROWS:
+        return _error_response(
+            'El rango devuelve demasiados movimientos. Acote las fechas, la sede o la caja.'
+        )
+
+    flows = []
+    if movement_count:
+        flows = list(
+            qs.select_related('cash', 'cash__subsidiary', 'order', 'order__client', 'user')
+            .prefetch_related('user__worker_set__employee')
+            .order_by('transaction_date', 'cash__subsidiary__name', 'cash__name', 'id')
+        )
+
+    grid = _render_cash_movements_report(request, flows, totals, period)
+    payload = {'grid': grid}
+    if movement_count == 0:
+        payload['info'] = f'No hay movimientos de caja del {period["label"]}.'
+    return JsonResponse(payload, status=HTTPStatus.OK)

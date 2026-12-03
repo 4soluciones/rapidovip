@@ -52,6 +52,10 @@
 
                     <li><a href="{% url 'accounting:get_cash_control_list' %}"><i class="fas fa-cash-register"></i> Caja y movimientos</a></li>
 
+                    {% if can_see_admin %}
+                    <li><a href="{% url 'accounting:cash_movements_report' %}"><i class="fas fa-chart-line"></i> Reporte de movimientos</a></li>
+                    {% endif %}
+
                 </ul>
 
             </li>

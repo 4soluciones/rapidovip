@@ -25,4 +25,6 @@ urlpatterns = [
     path('update_cash_flow/', login_required(update_cash_flow), name='update_cash_flow'),
     path('delete_cash_flow/', login_required(delete_cash_flow), name='delete_cash_flow'),
 
+    path('cash_movements_report/', login_required(cash_movements_report), name='cash_movements_report'),
+
 ]
