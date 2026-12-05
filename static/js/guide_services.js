@@ -1015,6 +1015,30 @@ var GuideServices = (function ($) {
                 }
             });
             if (!addresseeDocsOk) return false;
+            var namedAddressee = false;
+            var emptyAddressee = false;
+            $('.e-addressee-row').each(function () {
+                var nro = $.trim($(this).find('.e-nro-document-addressee').val() || '');
+                var name = $.trim($(this).find('.e-name-addressee').val() || '');
+                var phone = $.trim($(this).find('.e-phone-addressee').val() || '');
+                if (!nro && !name && !phone) {
+                    emptyAddressee = true;
+                    return;
+                }
+                if (!name) {
+                    emptyAddressee = true;
+                    return;
+                }
+                namedAddressee = true;
+            });
+            if (!namedAddressee) {
+                toastr.warning('Ingrese el nombre del destinatario');
+                return false;
+            }
+            if (emptyAddressee) {
+                toastr.warning('Cada destinatario debe tener nombre. Quite las filas vacías.');
+                return false;
+            }
             var phoneOk = false;
             $('.e-phone-addressee').each(function () { if ($(this).val()) phoneOk = true; });
             if (!phoneOk) { toastr.warning('Ingrese teléfono del destinatario'); return false; }
@@ -1106,11 +1130,15 @@ var GuideServices = (function ($) {
                 });
             });
             $('.e-addressee-row').each(function () {
+                var nro = $.trim($(this).find('.e-nro-document-addressee').val() || '');
+                var name = $.trim($(this).find('.e-name-addressee').val() || '');
+                var phone = $.trim($(this).find('.e-phone-addressee').val() || '');
+                if (!nro && !name && !phone) return;
                 payload.Addressees.push({
                     DocumentType: $(this).find('.e-document-type-addressee').val(),
-                    DocumentNumber: $(this).find('.e-nro-document-addressee').val(),
-                    Name: $(this).find('.e-name-addressee').val(),
-                    Phone: $(this).find('.e-phone-addressee').val()
+                    DocumentNumber: nro,
+                    Name: name,
+                    Phone: phone
                 });
             });
         } else {

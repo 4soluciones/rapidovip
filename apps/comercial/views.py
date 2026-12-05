@@ -674,6 +674,32 @@ def get_guide_document(request):
     return JsonResponse({'message': 'Error de peticion.'}, status=HTTPStatus.BAD_REQUEST)
 
 
+def _validated_addressees(addressees):
+    """Descarta filas vacías y exige al menos un destinatario con nombre."""
+    if not isinstance(addressees, list):
+        return None, 'Ingrese al menos un destinatario con nombre.'
+    cleaned = []
+    for item in addressees:
+        if not isinstance(item, dict):
+            continue
+        document_number = str(item.get('DocumentNumber') or '').strip()
+        name = str(item.get('Name') or '').strip()
+        phone = str(item.get('Phone') or '').strip()
+        if not document_number and not name and not phone:
+            continue
+        if not name:
+            return None, 'Cada destinatario debe tener nombre. Quite las filas vacías.'
+        cleaned.append({
+            'DocumentType': str(item.get('DocumentType') or '').strip(),
+            'DocumentNumber': document_number,
+            'Name': name,
+            'Phone': phone,
+        })
+    if not cleaned:
+        return None, 'Ingrese al menos un destinatario con nombre.'
+    return cleaned, None
+
+
 def create_order(request):
     if request.method == 'GET':
         orders_request = request.GET.get('orders', '')
@@ -714,6 +740,11 @@ def create_order(request):
                 }, status=HTTPStatus.BAD_REQUEST)
         else:
             payment_method = None
+
+        addressees, addressee_error = _validated_addressees(data_orders.get('Addressees'))
+        if addressee_error:
+            return JsonResponse({'message': addressee_error}, status=HTTPStatus.BAD_REQUEST)
+        data_orders['Addressees'] = addressees
 
         type_guide = str(data_orders["Type_Guide"])
         address_delivery = str(data_orders.get("Address_Delivery") or '').strip().upper()
@@ -1928,8 +1959,8 @@ def _total_report_row_values(order_set, subsidiary_obj=None):
 
 
 def _row_counts_for_totals(row):
-    """La fila suma al reporte: se excluyen anuladas y canjes de encomienda."""
-    return row.get('status') != 'A' and not row.get('type_commodity_destiny')
+    """La fila suma al reporte: se excluyen las anuladas."""
+    return row.get('status') != 'A'
 
 
 def _total_report_group_totals(rows):
@@ -2633,15 +2664,6 @@ def collect_destination_payment(request):
     }, status=HTTPStatus.OK)
 
 
-def check_commodity_destiny(o):
-    type_commodity_destiny = False
-    for oa in o.orderaction_set.all():
-        if oa.type == 'D':
-            if oa.client is None and oa.order_addressee.names == '':
-                type_commodity_destiny = True
-    return type_commodity_destiny
-
-
 def _quantize_money(value):
     return decimal.Decimal(value).quantize(decimal.Decimal('0.00'),
                                            rounding=decimal.ROUND_HALF_EVEN)
@@ -2719,8 +2741,6 @@ def get_order_comodity_values(order_set=None, totals=None):
     # cont_counted = 0
     for o in order_set:
 
-        type_commodity_destiny = False
-
         item_detail_order = []
         item_route_destiny = []
         item_action_addressee = []
@@ -2750,9 +2770,6 @@ def get_order_comodity_values(order_set=None, totals=None):
                     _client_names = oa.client.names or ''
                 else:
                     _client_names = (oa.order_addressee.names if oa.order_addressee_id else '') or ''
-                    if not _client_names:
-                        type_commodity_destiny = True
-                        _client_names = 'CANJE DE ENCOMIENDA'
 
                 item_action_addressee.append({
                     'id': oa.id,
@@ -2814,7 +2831,6 @@ def get_order_comodity_values(order_set=None, totals=None):
             'item_action_addressee': item_action_addressee,
             'item_action_sender': item_action_sender,
             'item_set_employee': item_set_employee,
-            'type_commodity_destiny': type_commodity_destiny,
         }
         order_dict.append(order_item)
 
@@ -3255,11 +3271,11 @@ def _order_service_label(order_obj):
 
 
 def _report_payment_totals(order_dict):
-    """Suma importes al contado (C) y pago destino (D); excluye anulados y canjes."""
+    """Suma importes al contado (C) y pago destino (D); excluye anulados."""
     total_cash = decimal.Decimal('0.00')
     total_destination = decimal.Decimal('0.00')
     for row in order_dict:
-        if row.get('status') == 'A' or row.get('type_commodity_destiny'):
+        if row.get('status') == 'A':
             continue
         amount = decimal.Decimal(str(row.get('total') or 0))
         if row.get('way_to_pay') == 'C':

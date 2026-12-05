@@ -38,7 +38,7 @@
             </thead>
             <tbody>
                 {% for o in order_set %}
-                <tr data-id="{{ o.id }}" class="{% if o.status == 'A' %}rv-report-row-cancelled{% elif o.type_commodity_destiny %}rv-report-row-exchange{% endif %}">
+                <tr data-id="{{ o.id }}" class="{% if o.status == 'A' %}rv-report-row-cancelled{% endif %}">
                     <td class="rv-report-date">
                         <span>{{ o.create_date|date:"d/m/Y" }}</span>
                         <small class="rv-report-date-transfer">Traslado: {{ o.transfer_date|date:"d/m/Y"|default:"—" }}</small>
@@ -53,23 +53,15 @@
                         {% else %}—{% endif %}
                     </td>
                     <td>{{ o.item_action_sender.0.client_names|default:"—"|upper }}</td>
-                    <td>
-                        {% if o.type_commodity_destiny %}
-                            <span class="rv-report-tag rv-report-tag-warn">Canje</span>
-                        {% else %}
-                            {{ o.item_action_addressee.0.client_names|default:"—"|upper }}
-                        {% endif %}
-                    </td>
+                    <td>{{ o.item_action_addressee.0.client_names|default:"—"|upper }}</td>
                     <td class="rv-report-detail">
                         {% if o.item_detail_order %}
                             <span>{{ o.item_detail_order.0.description|upper }}</span>
-                            {% if not o.type_commodity_destiny %}
-                                <small>Cant. {{ o.item_detail_order.0.quantity|floatformat:0 }}</small>
-                            {% endif %}
+                            <small>Cant. {{ o.item_detail_order.0.quantity|floatformat:0 }}</small>
                         {% else %}—{% endif %}
                     </td>
                     <td class="rv-report-amount">
-                        {% if o.status != 'A' and not o.type_commodity_destiny %}
+                        {% if o.status != 'A' %}
                             <strong>S/ {{ o.total }}</strong>
                             <small class="rv-report-pay rv-report-pay-{{ o.way_to_pay|lower }}">{{ o.way_to_pay_label|title }}</small>
                             {% if o.destination_collected %}

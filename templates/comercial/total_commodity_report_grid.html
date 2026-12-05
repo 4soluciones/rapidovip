@@ -138,17 +138,13 @@
                     </td>
                     <td>{{ o.item_action_sender.0.client_names|default:"—"|upper }}</td>
                     <td>
-                        {% if o.type_commodity_destiny %}
-                            <span class="rv-report-tag rv-report-tag-warn">Canje</span>
-                        {% else %}
-                            <strong class="rv-total-recipient">
-                                {{ o.item_action_addressee.0.client_names|default:"—"|upper }}
-                            </strong>
-                            {% if o.recipient_document %}
-                                <small class="rv-report-doc-type">
-                                    <i class="fas fa-id-card"></i> {{ o.recipient_document }}
-                                </small>
-                            {% endif %}
+                        <strong class="rv-total-recipient">
+                            {{ o.item_action_addressee.0.client_names|default:"—"|upper }}
+                        </strong>
+                        {% if o.recipient_document %}
+                            <small class="rv-report-doc-type">
+                                <i class="fas fa-id-card"></i> {{ o.recipient_document }}
+                            </small>
                         {% endif %}
                     </td>
                     <td class="rv-report-detail">
@@ -167,7 +163,7 @@
                         {% endfor %}
                     </td>
                     <td class="rv-report-amount">
-                        {% if o.status != 'A' and not o.type_commodity_destiny %}
+                        {% if o.status != 'A' %}
                             <strong>S/ {{ o.total }}</strong>
                             <small class="rv-report-pay rv-report-pay-{{ o.way_to_pay|lower }}">
                                 {{ o.way_to_pay_label|title }}
